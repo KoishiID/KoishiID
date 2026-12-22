@@ -3,6 +3,7 @@ from datetime import timedelta
 from functools import lru_cache
 from math import sin, pi
 from pathlib import Path
+import json
 import sys
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont
@@ -35,7 +36,7 @@ p = {
 
 
 @dataclass(frozen=True)
-class Stop:
+class Pickup:
     column: int
     visits: list[tuple[int, Day]]
 
@@ -44,13 +45,29 @@ class Stop:
         return sum(day.count for _, day in self.visits)
 
 
-def make_stops(days):
-    weeks = {}
+def read_settings(path):
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    rows = settings["rows_per_pickup"]
+    if type(rows) is not int or rows not in (1, 2, 3):
+        raise ValueError("rows_per_pickup must be 1, 2 or 3")
+    return rows
+
+
+def make_pickups(days, rows_per_pickup):
+    pickups = []
     for index, day in enumerate(days):
-        if day.count:
-            column, row = divmod(index, 7)
-            weeks.setdefault(column, []).append((row, day))
-    return [Stop(column, visits) for column, visits in weeks.items()]
+        if not day.count:
+            continue
+        column, row = divmod(index, 7)
+        # Empty days count toward the range, not the score.
+        if (
+            not pickups
+            or pickups[-1].column != column
+            or row - pickups[-1].visits[0][0] >= rows_per_pickup
+        ):
+            pickups.append(Pickup(column, []))
+        pickups[-1].visits.append((row, day))
+    return pickups
 
 
 @dataclass(frozen=True)
@@ -65,7 +82,7 @@ def route(stops):
     frames = []
     cursor = -15
     score = 0
-    pause = min(32, max(6, 200 // max(1, len(stops))))
+    pause = min(32, max(3, 260 // max(1, len(stops))))
     for index, stop in enumerate(stops):
         target = 32 + 8 * stop.column
         while cursor < target:
@@ -73,7 +90,7 @@ def route(stops):
             cursor += 4
         cursor = target
         for step in range(pause):
-            tick = round(step * 31 / (pause - 1))
+            tick = (0, 14, 25)[step] if pause == 3 else round(step * 31 / (pause - 1))
             frames.append(
                 Frame(cursor, index, tick, score + (stop.count if tick >= 20 else 0))
             )
@@ -97,9 +114,12 @@ def label(pic, x, y, text, size, color, anchor="lm"):
     )
 
 
-def render(days, output):
+def render(days, output, rows_per_pickup):
     start, end = days[0].date, days[-1].date
-    stops = make_stops(days)
+    stops = make_pickups(days, rows_per_pickup)
+    total = sum(day.count for day in days)
+    sparse = sum(len(stop.visits) for stop in stops) <= 8
+    occupied = {(stop.column, row) for stop in stops for row, _ in stop.visits}
     frames = route(stops)
     tools = Image.open(ASSETS / "tools-strip.png").convert("RGB")
     base = Image.new("RGB", (W, H), p["a"])
@@ -175,19 +195,27 @@ def render(days, output):
     for x in (155, 312, 369):
         spr(x, 108, "..l../.lll./..l..")
     # Ticket and count.
-    pill(407, 12, 56, 14, "s")
-    cookie(418, 19)
+    pill(383, 12, 83, 14, "s")
+    cookie(393, 19)
     spr(19, 14, "...yy.../..ywwy../.yyyyyy./.oyyyyo./oooyyooo/wwwwwwww/.pppppp.")
     fixed = base.resize((960, 288), Image.Resampling.NEAREST)
     label(fixed, 32, 19, "PUDDING EXPRESS", 21, "P")
     label(
         fixed,
-        397,
+        375,
         19,
         start.strftime("%Y.%m") + " - " + end.strftime("%Y.%m"),
         16,
         "t",
         "rm",
+    )
+    label(
+        fixed,
+        158,
+        19,
+        f"{rows_per_pickup} ROW" + ("S" if rows_per_pickup > 1 else ""),
+        15,
+        "m",
     )
     last = None
     for i in range(53):
@@ -284,10 +312,11 @@ def render(days, output):
             pill(u, y + 122, 4, 4, "l")
             rect(u + 1, y + 123, u + 2, y + 124, "k")
             rect(u + 1 + t % 2, y + 122, u + 1 + t % 2, y + 122, "w")
-        if score:
-            cookie(x - 5, y + 111)
-        if score > 1:
-            cookie(x + 5, y + 111, "p")
+        for i, (dx, dy) in enumerate(
+            [(-10, 111), (0, 111), (10, 111), (-6, 102), (5, 102)]
+        ):
+            if i < score:
+                cookie(x + dx, y + dy, "ypymy"[i])
         pill(x - 11, y + 114, 23, 8, "r")
         rect(x - 10, y + 115, x + 10, y + 120, "p")
         rect(x - 12, y + 113, x + 12, y + 114, "w")
@@ -307,34 +336,43 @@ def render(days, output):
             for row, day in stop.visits:
                 ty = 44 + 8 * row
                 if collected:
-                    pill(tx - 3, ty - 3, 6, 6, "m")
-                elif len(stops) > 8 or len(stop.visits) > 1:
-                    pill(tx - 3, ty - 3, 6, 6, "byop"[day.level - 1])
+                    pill(tx - 3, ty - 3, 6, 6, "lBgm"[day.level - 1])
+                elif sparse and not any(
+                    (stop.column + dx, row + dy) in occupied
+                    for dx in (-1, 0, 1)
+                    for dy in (-1, 0, 1)
+                    if dx or dy
+                ):
+                    cookie(tx, ty, "yyop"[day.level - 1])
                 else:
-                    if index % 24 < 12:
-                        star(tx - 9, ty - 5, "p")
-                        star(tx + 8, ty + 6, "y")
-                    cookie(tx, ty)
+                    pill(tx - 3, ty - 3, 6, 6, "Byop"[day.level - 1])
         cat(x - 35, 101, tick if tick >= 0 else index, tick >= 0)
         cart(x, 0, index, frame.score)
         if tick >= 0:
-            active = stops[frame.stop]
-            for row, day in active.visits:
+            pickup = stops[frame.stop]
+            start_row = pickup.visits[0][0]
+            end_row = min(
+                start_row + rows_per_pickup - 1, 6, len(days) - 1 - 7 * pickup.column
+            )
+            top, bottom = 44 + 8 * start_row - 5, 44 + 8 * end_row + 5
+            for side in (-1, 1):
+                edge = x + side * 6
+                rect(edge, top, edge, bottom, "w")
+                for corner in (top, bottom):
+                    rect(edge - 1, corner, edge + 1, corner, "w")
+            for row, day in pickup.visits:
                 y = 44 + 8 * row
-                for j in range(min(day.count, 2)):
-                    progress = (tick - 7 - j * 3) / 10
+                visible = min(day.count, 5)
+                for j in range(visible):
+                    progress = (tick - 6 - j) / 10
                     if 0 <= progress < 1:
-                        dx = round((2 * j - 1) * 9 * sin(pi * progress))
-                        cy = round(y + (111 - y) * progress - 16 * sin(pi * progress))
-                        cookie(x + dx, cy, "y" if j == 0 else "p")
-            if tick >= 16:
-                heart(x - 29, 90 - (tick - 16) // 4)
+                        dx = round((j - (visible - 1) / 2) * 11 * sin(pi * progress))
+                        cy = round(y + (111 - y) * progress - 10 * sin(pi * progress))
+                        cookie(x + dx, cy, "ypymy"[j])
+            if tick >= 20:
+                heart(x - 29, 90 - (tick - 20) // 4)
                 star(x + 15, 105, "y")
-            if tick >= 4:
-                cx = max(37, min(x, 443))
-                pill(cx - 31, 43, 62, 15, "a")
-                pill(cx - 30, 44, 60, 13, "P")
-                spr(cx - 2, 57, "PPPPP/.PPP./..P..")
+            pill(196, 12, 87, 14, "P")
         elif x > 15 and index % 10 < 5:
             glint(x - 42, 119)
         pic.paste(
@@ -342,12 +380,13 @@ def render(days, output):
             (0, 0),
             layer.getchannel("A").resize(pic.size, Image.Resampling.NEAREST),
         )
-        label(pic, 455, 19, "× " + str(frame.score).zfill(2), 19, "w", "rm")
-        if tick >= 4:
-            caption = active.visits[0][1].date.strftime("%b %d").upper()
-            if len(active.visits) > 1:
-                caption = "WEEK"
-            label(pic, cx, 51, f"{caption} +{active.count}", 16, "k", "mm")
+        counter = f"{frame.score}/{total}"
+        label(pic, 461, 19, counter, min(19, 192 // len(counter)), "w", "rm")
+        if tick >= 0:
+            caption = pickup.visits[0][1].date.strftime("%b %d").upper()
+            if len(pickup.visits) > 1:
+                caption = f"{len(pickup.visits)} DAYS"
+            label(pic, 239, 19, f"{caption} +{pickup.count}", 17, "k", "mm")
         full = Image.new("RGB", (960, 372))
         full.paste(pic)
         full.paste(tools, (0, 288))
@@ -387,4 +426,5 @@ def render(days, output):
 
 
 if __name__ == "__main__":
-    render(fetch_calendar(), Path(sys.argv[1]))
+    rows_per_pickup = read_settings(ASSETS / "settings.json")
+    render(fetch_calendar(), Path(sys.argv[1]), rows_per_pickup)
