@@ -11,6 +11,3 @@
 <p>有些东西是为了好用，有些东西纯粹是因为我想看看它能不能做出来。</p>
 
 <p>One GitHub contribution, one cookie. The cat handles delivery.</p>
-
-<p><code>01</code>　<a href="./gate.md">删了规则，测试怎么还过了？</a><br>
-<code>02</code>　<a href="./browser.md">保存成功了？那我刷新了啊。</a></p>
