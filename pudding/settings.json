@@ -1,3 +1,4 @@
 {
-  "rows_per_pickup": 1
+  "mode": "full",
+  "theme": "strawberry"
 }
